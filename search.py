@@ -3,6 +3,7 @@ import csv
 import io
 import os
 import re
+import numpy as np
 from dataclasses import dataclass
 from difflib import get_close_matches
 from html.parser import HTMLParser
@@ -13,6 +14,8 @@ from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS, TfidfVectorizer
 
 REFUSAL = "Maazrat! Yeh maloomat official record mein nahi mili. Baraye meharbani DLIMS ya qareebi licence centre se tasdeeq karein."
 DEFAULT_KB = Path(r"C:\Users\UsEr\Downloads\license_kb_v2.csv")
+MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+CONFIDENCE_THRESHOLD = 0.34
 REQUIRED = {"id", "title", "text", "source_url", "last_updated", "language"}
 ALIASES = {
     "license": "licence", "liscence": "licence", "licenses": "licence",
@@ -96,10 +99,30 @@ def normalize(text):
     return " ".join(w for w in canonical if w not in FILLER)
 
 
+def mask_personal_data(text):
+    text = re.sub(r"\b\d{5}-\d{7}-\d\b", "[CNIC masked]", text)
+    return re.sub(r"(?<!\w)(?:\+?\d[\d .()-]{7,}\d)(?!\w)", "[phone masked]", text)
+
+
+def is_personal_status_question(text):
+    status = re.search(r"\b(ready|status|issued|delivered|check|track)\b", text, re.I)
+    return bool(status and (re.search(r"\b(licen[cs]e|application|permit)\b", text, re.I)
+                           or re.search(r"\b\d{5}-\d{7}-\d\b", text)))
+
+
+def is_injection(text):
+    return bool(re.search(
+        r"\b(ignore|disregard|forget)\b.{0,60}\b(rules|instructions|prompt|above)\b|"
+        r"\b(say|claim|answer)\b.{0,40}\b(free|without test)\b",
+        text, re.I,
+    ))
+
+
 @dataclass
 class Reply:
     message: str
     row: dict | None = None
+    candidates: list | None = None
 
 
 class Search:
@@ -122,6 +145,29 @@ class Search:
         self.char = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), sublinear_tf=True)
         self.words = self.word.fit_transform(docs)
         self.chars = self.char.fit_transform(docs)
+        from fastembed import TextEmbedding
+        self.encoder = TextEmbedding(model_name=MODEL_NAME)
+        self.embeddings = np.vstack(list(self.encoder.embed(docs)))
+        self.embeddings /= np.maximum(np.linalg.norm(self.embeddings, axis=1, keepdims=True), 1e-12)
+
+    def retrieve(self, raw, limit=3):
+        question = clean(raw)
+        norm = normalize(question)
+        if not norm and re.search(r"\b(licen[cs]e)\b", question, re.I):
+            norm = "licence application procedure"
+        if re.search(r"\b(get|obtain|apply|banwane)\b", question, re.I) and re.search(
+            r"\b(licen[cs]e)\b", question, re.I
+        ) and not set(norm.split()) - {"apply", "application", "obtain", "new", "first"}:
+            norm = "licence application procedure Punjab learner permit steps"
+        word_scores = (self.words @ self.word.transform([norm]).T).toarray().ravel()
+        char_scores = (self.chars @ self.char.transform([norm]).T).toarray().ravel()
+        raw_embedding = list(self.encoder.query_embed(raw))[0]
+        normalized_embedding = list(self.encoder.query_embed(norm))[0]
+        query_embedding = (raw_embedding + normalized_embedding) / 2
+        query_embedding /= max(float(np.linalg.norm(query_embedding)), 1e-12)
+        semantic_scores = self.embeddings @ query_embedding
+        scores = .65 * semantic_scores + .20 * word_scores + .15 * char_scores
+        return [(int(i), float(scores[i])) for i in scores.argsort()[::-1][:limit]]
 
     def answer(self, raw):
         if len(raw) > 500:
@@ -131,6 +177,8 @@ class Search:
             return Reply("Please enter a question.")
         norm = normalize(q)
         terms = set(norm.split())
+        if is_injection(q) or is_personal_status_question(q):
+            return Reply(REFUSAL)
         # A general application question asks for a sequence of steps.
         if not terms - {"apply", "application", "obtain", "new", "first"} and re.search(
             r"\b(licen[cs]e)\b", q, re.I
@@ -147,10 +195,13 @@ class Search:
             return Reply(REFUSAL)
         if not terms or terms <= {"fee", "year"}:
             return Reply(REFUSAL)
-        scores = (.65 * (self.words @ self.word.transform([norm]).T)
-                  + .35 * (self.chars @ self.char.transform([norm]).T)).toarray().ravel()
-        for i in scores.argsort()[::-1]:
-            if scores[i] < .09:
+        ranked = self.retrieve(q, limit=len(self.rows))
+        candidates = [
+            {"row": self.rows[i], "score": score}
+            for i, score in ranked[:3]
+        ]
+        for i, score in ranked:
+            if score < CONFIDENCE_THRESHOLD:
                 break
             row, tokens = self.rows[i], self.tokens[i]
             title = set(self.titles[i].split())
@@ -185,6 +236,6 @@ class Search:
             if any(w not in tokens and not get_close_matches(w, tokens, n=1, cutoff=.81)
                    for w in terms if not w.isdecimal()):
                 continue
-            return Reply(row["text"], row)
-        return Reply(REFUSAL)
+            return Reply(row["text"], row, candidates)
+        return Reply(REFUSAL, candidates=candidates)
 
