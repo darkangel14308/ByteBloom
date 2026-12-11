@@ -31,7 +31,7 @@ if st.session_state.get("kb") != data:
 
 
 def render_source(row, label):
-    st.markdown(f"**{label} · {row['id']} · {row['last_updated']}**")
+    st.text(f"{label} · {row['id']} · {row['last_updated']}")
     st.text(row["text"])
     if official(row["source_url"]):
         st.link_button(row["source_url"], row["source_url"], key=f"{label}-{row['id']}")
@@ -66,6 +66,9 @@ def admin_page():
         password = st.secrets["ADMIN_PASSWORD"]
     except (KeyError, FileNotFoundError):
         st.error("Configure ADMIN_PASSWORD in Streamlit secrets before using the admin page.")
+        return
+    if len(password) < 16:
+        st.error("ADMIN_PASSWORD must be at least 16 characters long.")
         return
     entered = st.text_input("Admin password", type="password")
     if not admin_authenticated(entered, password):

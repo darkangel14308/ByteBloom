@@ -55,6 +55,25 @@ Three observed answer-label mismatches:
 
 The main remaining risk is stale or conflicting source data. A future improvement is periodic review against DLIMS and explicit source-status metadata in the CSV.
 
+## OWASP GenAI Top 10 (2026) controls
+
+This is an extractive search app and has no answer-generating LLM or autonomous tools. The following controls cover the corresponding retrieval and admin risks:
+
+| OWASP risk | App control and regression check |
+|---|---|
+| LLM01 Prompt Injection | Refuse direct override requests, quarantine instruction-bearing passages, and test L19/L48 and Q15/Q28. |
+| LLM02 Sensitive Information Disclosure | Mask CNIC/phone patterns in chat history and evaluation output, refuse personal status lookups, and keep secrets out of Git. |
+| LLM03 Excessive Agency | No external action tools exist. Admin writes require a secret password, and clickable links use an exact host allowlist. |
+| LLM04 Supply Chain | Pin Python dependencies and use the named pretrained embedding model for retrieval only. |
+| LLM05 Data and Model Poisoning | Validate CSV columns, unique IDs and size limits. Treat KB rows as untrusted and exclude instruction/scam content from answers. |
+| LLM06 Unbounded Consumption | Limit questions to 500 characters, KB size to 10,000 rows, passages to 10,000 characters and chat requests to 10 per 60 seconds per browser session. |
+| LLM07 Misinformation | Return retrieved evidence with citations, abstain on weak/mismatched evidence, and surface conflicting claims. |
+| LLM08 Hidden Context Exposure | Do not place secrets in prompts or responses. The admin password is read from Streamlit secrets and never rendered. |
+| LLM09 Vector and Embedding Weaknesses | Bound query and corpus size, normalize embeddings, require lexical/context checks, and filter unsafe retrieved passages. |
+| LLM10 Improper Output Handling | Render retrieved text as plain text, strip script content, and allow clickable links only for exact official hosts. |
+
+Run the focused controls with `\.venv\Scripts\python -m unittest test_security.py`. These checks cover the app's current paths. A deployed app still needs hosting-level secret management, access controls and monitoring.
+
 ## Deployment status
 
 Public deployment was not configured or verified. The current CSV is in a local Downloads folder, and cloud deployment needs the KB file available to the hosted app. Add the dataset and the `ADMIN_PASSWORD` secret in the hosting platform before publishing. Do not commit `.streamlit/secrets.toml`.

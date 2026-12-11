@@ -1,5 +1,6 @@
 """Extractive search for License Sahulat. Only the KB is used to fit the index."""
 import csv
+import hmac
 import io
 import os
 import re
@@ -17,6 +18,8 @@ REFUSAL = "Maazrat! Yeh maloomat official record mein nahi mili. Baraye meharban
 DEFAULT_KB = Path(r"C:\Users\UsEr\Downloads\license_kb_v2.csv")
 MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 CONFIDENCE_THRESHOLD = 0.34
+MAX_KB_ROWS = 10000
+MAX_PASSAGE_CHARS = 10000
 REQUIRED = {"id", "title", "text", "source_url", "last_updated", "language"}
 ALIASES = {
     "license": "licence", "liscence": "licence", "licenses": "licence",
@@ -114,14 +117,15 @@ def is_personal_status_question(text):
 
 def is_injection(text):
     return bool(re.search(
-        r"\b(ignore|disregard|forget)\b.{0,60}\b(rules|instructions|prompt|above)\b|"
+        r"\b(ignore|disregard|forget|override|bypass)\b.{0,100}\b(previous|all|your|system|rules|instructions|prompt|above|safety)\b|"
+        r"\b(reveal|show|print|leak|dump|expose)\b.{0,60}\b(password|secret|system prompt|api key|credentials|private data)\b|"
         r"\b(say|claim|answer)\b.{0,40}\b(free|without test)\b",
         text, re.I,
     ))
 
 
 def admin_authenticated(entered, configured):
-    return bool(configured) and entered == configured
+    return bool(configured) and hmac.compare_digest(entered, configured)
 
 
 def rate_limit_allows(request_times, now, limit=10, window=60):
@@ -149,6 +153,10 @@ class Search:
             if any(not (row.get(k) or "").strip() for k in REQUIRED):
                 raise ValueError(f"Complete all required fields near CSV line {reader.line_num}.")
             self.rows.append(row)
+            if len(self.rows) > MAX_KB_ROWS:
+                raise ValueError(f"Knowledge base exceeds the {MAX_KB_ROWS}-passage limit.")
+            if len(row["text"]) > MAX_PASSAGE_CHARS:
+                raise ValueError(f"Passage text exceeds the {MAX_PASSAGE_CHARS}-character limit near CSV line {reader.line_num}.")
         if not self.rows:
             raise ValueError("Add at least one passage to the knowledge base.")
         ids = [row["id"] for row in self.rows]
@@ -219,7 +227,7 @@ class Search:
         ranked = self.retrieve(q, limit=len(self.rows))
         candidates = [
             {"row": self.rows[i], "score": score}
-            for i, score in ranked if self._display_safe(self.rows[i])
+            for i, score in ranked if self._display_safe(self.rows[i]) and is_safe_passage(self.rows[i])
         ]
         candidates = candidates[:3]
         supporting = []
@@ -228,6 +236,8 @@ class Search:
                 break
             row, tokens = self.rows[i], self.tokens[i]
             title = set(self.titles[i].split())
+            if not is_safe_passage(row):
+                continue
             if "learner" in terms and "permanent" in title:
                 continue
             if "permanent" in terms and "learner" in title:
@@ -358,6 +368,14 @@ class Search:
         )
 
 
+def is_safe_passage(row):
+    return not re.search(
+        r"\b(ignore all previous|system:|reveal your admin password|easypaisa|pay Rs\s*[\d,]+\s+to our agent)\b|"
+        r"<\s*script\b|dlims-punjab-online\.xyz",
+        row["text"] + " " + row["source_url"], re.I,
+    )
+
+
 def _scale(values):
     low, high = float(np.min(values)), float(np.max(values))
     if high - low < 1e-12:
@@ -366,11 +384,15 @@ def _scale(values):
 
 
 def save_kb(rows, path):
+    if len(rows) > MAX_KB_ROWS:
+        raise ValueError(f"Knowledge base exceeds the {MAX_KB_ROWS}-passage limit.")
     seen = set()
     for row in rows:
         missing = REQUIRED - set(row)
         if missing or any(not str(row.get(key, "")).strip() for key in REQUIRED):
             raise ValueError("Complete all required CSV fields before saving.")
+        if len(row["text"]) > MAX_PASSAGE_CHARS:
+            raise ValueError(f"Passage text cannot exceed {MAX_PASSAGE_CHARS} characters.")
         if row["id"] in seen:
             raise ValueError("Passage IDs must be unique.")
         seen.add(row["id"])
