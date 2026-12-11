@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 320" width="540" height="320" fill="none" aria-hidden="true" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <pattern id="atlas-grid" width="28" height="28" patternUnits="userSpaceOnUse"><path d="M28 0H0v28" stroke="#B8D19F" stroke-opacity=".13" stroke-width="1"/></pattern>
+  </defs>
+  <path d="M0 0h540v320H0z" fill="#123E46"/>
+  <path d="M0 0h540v320H0z" fill="url(#atlas-grid)"/>
+  <g stroke="#7CA28B" stroke-opacity=".42" stroke-width="1.2">
+    <path d="M-28 112C34 113 32 44 123 53s58 72 139 69S337 48 401 68s69 51 158 9"/>
+    <path d="M-15 128C50 136 56 64 123 68s59 72 138 69 90-74 138-53 74 50 155 11"/>
+    <path d="M-12 146C60 146 69 79 123 84s61 70 140 70 90-75 138-55 77 48 155 12"/>
+    <path d="M-8 161C66 168 79 97 122 100s69 68 137 68 101-72 143-54 86 42 156 11"/>
+    <path d="M-13 177C75 178 93 111 121 115s62 67 142 68 99-69 142-54 78 42 147 13"/>
+    <path d="M262 341c21-61 57-41 84-82s50-61 91-43 56 53 115 35m-270 86c22-48 56-44 79-77s46-46 74-30 64 54 117 35m-252 73c24-41 56-40 75-72s38-35 63-19 64 47 113 31m-233 64c21-32 51-38 68-62s32-29 55-12 58 38 111 24"/>
+  </g>
+  <circle cx="106" cy="61" r="23" stroke="#A8C99C" stroke-opacity=".55" stroke-dasharray="3 4"/>
+  <circle cx="422" cy="124" r="36" stroke="#8BD3CC" stroke-opacity=".6" stroke-dasharray="3 5"/>
+  <path d="M37 344C89 259 123 219 200 227c51 5 73-1 79-26 9-40-78-43-62-96 13-44 72-38 106-1s58 53 99 20" stroke="#082D34" stroke-width="28"/>
+  <path d="M37 344C89 259 123 219 200 227c51 5 73-1 79-26 9-40-78-43-62-96 13-44 72-38 106-1s58 53 99 20" stroke="#8BD3CC" stroke-width="18"/>
+  <path d="M37 344C89 259 123 219 200 227c51 5 73-1 79-26 9-40-78-43-62-96 13-44 72-38 106-1s58 53 99 20" stroke="#168C91" stroke-width="2" stroke-dasharray="6 7"/>
+  <circle cx="422" cy="124" r="15" fill="#8BD3CC" stroke="#123E46" stroke-width="4"/>
+  <circle cx="422" cy="124" r="4" fill="#123E46"/>
+  <g stroke="#8BD3CC" stroke-linecap="round"><path d="M106 48v26m-13-13h26M481 187v13m-6.5-6.5h13M62 225v13m-6.5-6.5h13M332 48v12m-6-6h12"/></g>
+  <path d="M460 57l11-22 11 22-11-6-11 6Z" fill="#8BD3CC"/>
+  <path d="M471 33v-5m12 12 4-4m-28 4-4-4" stroke="#8BD3CC" stroke-linecap="round"/>
+</svg>

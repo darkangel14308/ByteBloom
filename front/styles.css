@@ -1,0 +1,60 @@
+:root {
+    --teal: #123e46;
+    --turquoise: #168c91;
+    --mint: #8bd3cc;
+    --paper: #f4faf8;
+    --ink: #24343a;
+    --white: #fff;
+    --soft-mint: #e5f4f1;
+    --line: #d6e8e4;
+    --muted: #557078;
+    --display: 'Playfair Display', Georgia, 'Times New Roman', serif;
+    --body: Inter, 'Segoe UI', Arial, sans-serif;
+}
+
+[data-testid="stAppViewContainer"] { background: var(--paper); color: var(--ink); }
+html, body { font-family: var(--body); }
+[data-testid="stIconMaterial"], .material-symbols-rounded { font-family: 'Material Symbols Rounded' !important; font-feature-settings: 'liga'; }
+[data-testid="stMainBlockContainer"] { max-width: 72rem; padding: 3.25rem clamp(1rem, 4vw, 3rem) 5rem; }
+[data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] { gap: 1.1rem; }
+[data-testid="stHeader"] { background: var(--paper); height: 3rem; }
+[data-testid="stSidebar"] { background: var(--teal); }
+[data-testid="stSidebarContent"] { background: var(--teal); }
+[data-testid="stSidebar"] h3, [data-testid="stSidebar"] h4, [data-testid="stSidebar"] p { color: var(--white); }
+[data-testid="stSidebar"] button { border-radius: 0.55rem; }
+[data-testid="stSidebar"] img { margin: 0.4rem 0 0.2rem; }
+[data-testid="stSidebar"] [data-testid="stSelectbox"] label { color: var(--white); }
+[data-testid="stMainBlockContainer"] h1 { color: var(--teal); font-size: clamp(2rem, 4vw, 2.65rem); margin-bottom: 0; }
+.st-key-new_conversation { display: flex; justify-content: flex-end; border-bottom: 1px solid var(--line); padding-bottom: 0.8rem; }
+.stMarkdown h2 { color: var(--teal); margin-bottom: 0; }
+.brand { display: flex; align-items: center; gap: 0.75rem; }
+.brand img { width: 2.75rem; height: 2.75rem; }
+.brand strong, .brand span { display: block; }
+.brand strong { color: var(--teal); font-size: 1.08rem; }
+.brand span { color: var(--muted); font-size: 0.78rem; margin-top: 0.15rem; }
+.st-key-new_conversation button { min-height: 2.6rem; background: var(--turquoise); border-color: var(--turquoise); color: var(--white); border-radius: 0.65rem; font-weight: 650; }
+.st-key-new_conversation button:hover { background: var(--teal); border-color: var(--teal); color: var(--white); }
+.st-key-quick_questions button { min-height: 3.2rem; background: var(--white); border-color: var(--line); color: var(--teal); border-radius: 0.72rem; text-align: left; white-space: normal; }
+.st-key-quick_questions button:hover { border-color: var(--turquoise); color: var(--teal); }
+[data-testid="stMainBlockContainer"] img { border-radius: 0.9rem; }
+
+[data-testid="stChatMessage"] { background: var(--white); border: 1px solid var(--line); border-radius: 0.85rem; padding: 1rem; box-shadow: 0 4px 14px -13px #123e4666; }
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) { background: var(--soft-mint); }
+[data-testid="stChatMessageContent"] { min-width: 0; color: var(--ink); }
+[data-testid="stChatMessageContent"] p, [data-testid="stChatMessageContent"] [data-testid="stText"] { color: var(--ink) !important; line-height: 1.65; overflow-wrap: anywhere; white-space: pre-wrap; }
+[class*="st-key-urdu_"] [data-testid="stText"] { direction: rtl; text-align: right; }
+[data-testid="stChatInput"] { background: var(--white); border-color: var(--line); border-radius: 0.8rem; }
+[data-testid="stChatInput"] textarea { font-size: 1rem; }
+[data-testid="stChatInputSubmitButton"] { color: var(--white); background: var(--turquoise); border-radius: 0.5rem; }
+[data-testid="stChatInputSubmitButton"]:hover { color: var(--white); background: var(--teal); }
+[data-testid="stAlert"] { background: var(--soft-mint); color: var(--teal); border-color: var(--mint); border-radius: 0.72rem; }
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"] { overflow-wrap: anywhere; }
+[class*="st-key-source_"] a { color: var(--teal); }
+button:focus-visible, a:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--turquoise) !important; outline-offset: 3px; }
+
+@media (max-width: 640px) {
+    [data-testid="stMainBlockContainer"] { padding: 4rem 0.8rem 4rem; }
+    .brand img { width: 2.4rem; height: 2.4rem; }
+    .brand strong { font-size: 0.98rem; }
+    [data-testid="stMainBlockContainer"] h1 { font-size: 2rem; }
+}
