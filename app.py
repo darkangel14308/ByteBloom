@@ -4,7 +4,8 @@ import time
 import streamlit as st
 
 from search import (Search, admin_authenticated, clean, kb_path, official,
-                    mask_personal_data, rate_limit_allows, save_kb)
+                    SharedRateLimiter, admin_login_allowed, mask_personal_data,
+                    rate_limit_allows, save_kb)
 
 st.set_page_config(page_title="License Sahulat", page_icon="🪪", layout="centered")
 st.title("License Sahulat")
@@ -14,6 +15,11 @@ st.write("Ask about a Punjab driving licence in English, Urdu or Roman Urdu.")
 @st.cache_resource(max_entries=2)
 def load(data):
     return Search(data)
+
+
+@st.cache_resource
+def shared_limiter():
+    return SharedRateLimiter()
 
 
 path = kb_path()
@@ -28,6 +34,7 @@ if st.session_state.get("kb") != data:
     st.session_state.kb = data
     st.session_state.history = []
     st.session_state.request_times = []
+    st.session_state.admin_failures = []
 
 
 def render_source(row, label):
@@ -70,11 +77,21 @@ def admin_page():
     if len(password) < 16:
         st.error("ADMIN_PASSWORD must be at least 16 characters long.")
         return
+    now = time.monotonic()
+    limiter = shared_limiter()
+    login_allowed, recent_failures = admin_login_allowed(st.session_state.admin_failures, now)
+    login_allowed = login_allowed and limiter.allowed("admin-failures", now, limit=5, window=60)
+    if not login_allowed:
+        st.error("Too many failed attempts. Wait one minute before trying again.")
+        return
     entered = st.text_input("Admin password", type="password")
     if not admin_authenticated(entered, password):
         if entered:
+            st.session_state.admin_failures = recent_failures + [now]
+            limiter.record("admin-failures", now, window=60)
             st.error("Password is incorrect.")
         return
+    st.session_state.admin_failures = []
 
     rows = index.rows
     existing_ids = [row["id"] for row in rows]
@@ -117,6 +134,8 @@ raw = st.chat_input("Ask a licence question")
 if raw is not None:
     now = time.monotonic()
     allowed, recent = rate_limit_allows(st.session_state.request_times, now)
+    limiter = shared_limiter()
+    allowed = allowed and limiter.try_acquire("all-chat", now, limit=120, window=60)
     if not allowed:
         st.error("Rate limit reached. Please wait a minute before asking again.")
     else:

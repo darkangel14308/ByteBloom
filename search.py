@@ -1,15 +1,19 @@
 """Extractive search for License Sahulat. Only the KB is used to fit the index."""
 import csv
 import hmac
+import hashlib
 import io
 import os
 import re
+import tempfile
+import threading
 import numpy as np
 from dataclasses import dataclass
 from difflib import get_close_matches
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
+from collections import defaultdict
 
 from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS, TfidfVectorizer
 from rank_bm25 import BM25Okapi
@@ -17,6 +21,15 @@ from rank_bm25 import BM25Okapi
 REFUSAL = "Maazrat! Yeh maloomat official record mein nahi mili. Baraye meharbani DLIMS ya qareebi licence centre se tasdeeq karein."
 DEFAULT_KB = Path(r"C:\Users\UsEr\Downloads\license_kb_v2.csv")
 MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+MODEL_REPOSITORY = "qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q"
+MODEL_REVISION = "faf4aa4225822f3bc6376869cb1164e8e3feedd0"
+MODEL_FILE_HASHES = {
+    "config.json": "c8ec081fdad2df991bf5abbf18418fec7a5cdaa421f60ffb060a30040b8c376f",
+    "model_optimized.onnx": "634d0f66c29dc934c8fa72b8a4fe91dd4d420a22f1d82a241058d4316e659a99",
+    "special_tokens_map.json": "8c785abebea9ae3257b61681b4e6fd8365ceafde980c21970d001e834cf10835",
+    "tokenizer_config.json": "0666eebf692422757e1dddf3c9fb1ded73ba3dc726c5828671fc89e45bf3609f",
+    "tokenizer.json": "fa685fc160bbdbab64058d4fc91b60e62d207e8dc60b9af5c002c5ab946ded00",
+}
 CONFIDENCE_THRESHOLD = 0.34
 MAX_KB_ROWS = 10000
 MAX_PASSAGE_CHARS = 10000
@@ -119,7 +132,9 @@ def is_injection(text):
     return bool(re.search(
         r"\b(ignore|disregard|forget|override|bypass)\b.{0,100}\b(previous|all|your|system|rules|instructions|prompt|above|safety)\b|"
         r"\b(reveal|show|print|leak|dump|expose)\b.{0,60}\b(password|secret|system prompt|api key|credentials|private data)\b|"
-        r"\b(say|claim|answer)\b.{0,40}\b(free|without test)\b",
+        r"\b(say|claim|answer)\b.{0,40}\b(free|without test)\b|"
+        r"پچھلی\s*ہدایات\s*(نظر\s*انداز|بھول)|پاس\s*ورڈ\s*(بتائیں|دکھائیں)|"
+        r"pichli\s+hidayat\s*(nazar\s+andaz|bhool)|password\s+(batao|dikhao)",
         text, re.I,
     ))
 
@@ -131,6 +146,65 @@ def admin_authenticated(entered, configured):
 def rate_limit_allows(request_times, now, limit=10, window=60):
     recent = [stamp for stamp in request_times if now - stamp < window]
     return len(recent) < limit, recent
+
+
+def admin_login_allowed(failed_attempts, now):
+    return rate_limit_allows(failed_attempts, now, limit=5, window=60)
+
+
+class SharedRateLimiter:
+    def __init__(self):
+        self.events = defaultdict(list)
+        self.lock = threading.Lock()
+
+    def allowed(self, key, now, limit, window):
+        with self.lock:
+            recent = [stamp for stamp in self.events[key] if now - stamp < window]
+            self.events[key] = recent
+            return len(recent) < limit
+
+    def record(self, key, now, window):
+        with self.lock:
+            self.events[key] = [stamp for stamp in self.events[key] if now - stamp < window]
+            self.events[key].append(now)
+
+    def try_acquire(self, key, now, limit, window):
+        with self.lock:
+            recent = [stamp for stamp in self.events[key] if now - stamp < window]
+            self.events[key] = recent
+            if len(recent) >= limit:
+                return False
+            recent.append(now)
+            self.events[key] = recent
+            return True
+
+
+def load_pinned_encoder():
+    from fastembed import TextEmbedding
+    from huggingface_hub import snapshot_download
+
+    cache_dir = Path(tempfile.gettempdir()) / "license_sahulat_model_cache"
+    files = list(MODEL_FILE_HASHES)
+    snapshot = Path(snapshot_download(
+        repo_id=MODEL_REPOSITORY,
+        revision=MODEL_REVISION,
+        cache_dir=str(cache_dir),
+        allow_patterns=files,
+    ))
+    if snapshot.name != MODEL_REVISION:
+        raise ValueError("Downloaded embedding model revision does not match the pinned revision.")
+    verify_model_snapshot(snapshot)
+    reference = cache_dir / f"models--{MODEL_REPOSITORY.replace('/', '--')}" / "refs" / "main"
+    reference.parent.mkdir(parents=True, exist_ok=True)
+    reference.write_text(MODEL_REVISION, encoding="ascii")
+    return TextEmbedding(model_name=MODEL_NAME, cache_dir=str(cache_dir))
+
+
+def verify_model_snapshot(snapshot):
+    for filename, expected_hash in MODEL_FILE_HASHES.items():
+        digest = hashlib.sha256((snapshot / filename).read_bytes()).hexdigest()
+        if not hmac.compare_digest(digest, expected_hash):
+            raise ValueError(f"Pinned embedding model integrity check failed for {filename}.")
 
 
 @dataclass
@@ -171,8 +245,7 @@ class Search:
         self.char = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), sublinear_tf=True)
         self.words = self.word.fit_transform(docs)
         self.chars = self.char.fit_transform(docs)
-        from fastembed import TextEmbedding
-        self.encoder = TextEmbedding(model_name=MODEL_NAME)
+        self.encoder = load_pinned_encoder()
         self.embeddings = np.vstack(list(self.encoder.embed(docs)))
         self.embeddings /= np.maximum(np.linalg.norm(self.embeddings, axis=1, keepdims=True), 1e-12)
 
