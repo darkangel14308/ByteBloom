@@ -1,8 +1,12 @@
 import csv
-import streamlit as st
-from search import Search, clean, kb_path, official, mask_personal_data
+import time
 
-st.set_page_config(page_title="License Sahulat")
+import streamlit as st
+
+from search import (Search, admin_authenticated, clean, kb_path, official,
+                    mask_personal_data, rate_limit_allows, save_kb)
+
+st.set_page_config(page_title="License Sahulat", page_icon="🪪", layout="centered")
 st.title("License Sahulat")
 st.write("Ask about a Punjab driving licence in English, Urdu or Roman Urdu.")
 
@@ -20,10 +24,19 @@ except (OSError, ValueError, csv.Error) as error:
     st.error(f"Check {path} or set LICENSE_KB_PATH to a valid organizer CSV. {error}")
     st.stop()
 
-# Discard stale replies when the underlying knowledge base changes.
 if st.session_state.get("kb") != data:
     st.session_state.kb = data
     st.session_state.history = []
+    st.session_state.request_times = []
+
+
+def render_source(row, label):
+    st.markdown(f"**{label} · {row['id']} · {row['last_updated']}**")
+    st.text(row["text"])
+    if official(row["source_url"]):
+        st.link_button(row["source_url"], row["source_url"], key=f"{label}-{row['id']}")
+    else:
+        st.text(row["source_url"])
 
 
 def render(question, reply):
@@ -31,27 +44,81 @@ def render(question, reply):
         st.text(mask_personal_data(question))
     with st.chat_message("assistant"):
         st.text(reply.message)
-        if reply.row:
-            row = reply.row
-            st.markdown("**Supported answer from Source " + row["id"] + "**")
+        if reply.warning:
+            st.warning(reply.warning)
+        if reply.conflicts:
+            for source in reply.conflicts:
+                render_source(source, "Conflicting claim")
+        elif reply.row:
+            render_source(reply.row, "Supported passage")
         if reply.candidates:
-            with st.expander("Top 3 relevant sources and scores"):
+            with st.expander("Top 3 retrieved sources"):
                 for candidate in reply.candidates:
-                    source = candidate["row"]
-                    label = "Supports answer" if reply.row and source["id"] == reply.row["id"] else "Related passage"
-                    st.write(f"{label} · {source['id']} · similarity {candidate['score']:.3f}")
-                    st.text(source["text"])
-                    if official(source["source_url"]):
-                        st.link_button(source["source_url"], source["source_url"], key=f"{source['id']}-{candidate['score']}")
-                    else:
-                        st.text(source["source_url"])
+                    row = candidate["row"]
+                    label = "Supports answer" if reply.row and row["id"] == reply.row["id"] else "Related passage"
+                    st.write(f"{label} · similarity {candidate['score']:.3f}")
+                    render_source(row, label)
 
+
+def admin_page():
+    st.subheader("Knowledge base editor")
+    try:
+        password = st.secrets["ADMIN_PASSWORD"]
+    except (KeyError, FileNotFoundError):
+        st.error("Configure ADMIN_PASSWORD in Streamlit secrets before using the admin page.")
+        return
+    entered = st.text_input("Admin password", type="password")
+    if not admin_authenticated(entered, password):
+        if entered:
+            st.error("Password is incorrect.")
+        return
+
+    rows = index.rows
+    existing_ids = [row["id"] for row in rows]
+    selected = st.selectbox("Passage to edit, or add a new passage", ["New passage"] + existing_ids)
+    initial = next((row for row in rows if row["id"] == selected), {})
+    with st.form("kb_editor"):
+        values = {
+            "id": st.text_input("ID", value=initial.get("id", "")),
+            "title": st.text_input("Title", value=initial.get("title", "")),
+            "text": st.text_area("Passage text", value=initial.get("text", ""), height=180),
+            "source_url": st.text_input("Source URL", value=initial.get("source_url", "")),
+            "last_updated": st.text_input("Last updated (YYYY-MM-DD)", value=initial.get("last_updated", "")),
+            "language": st.text_input("Language", value=initial.get("language", "en")),
+        }
+        submitted = st.form_submit_button("Save passage")
+    if submitted:
+        updated = [dict(row) for row in rows]
+        if selected == "New passage":
+            updated.append(values)
+        else:
+            updated = [values if row["id"] == selected else row for row in updated]
+        try:
+            save_kb(updated, path)
+        except (OSError, ValueError) as error:
+            st.error(str(error))
+            return
+        st.cache_resource.clear()
+        st.success("Knowledge base saved. Search index will reload now.")
+        st.rerun()
+
+
+if st.query_params.get("admin") == "1":
+    admin_page()
+    st.stop()
 
 for question, reply in st.session_state.history:
     render(question, reply)
+
 raw = st.chat_input("Ask a licence question")
 if raw is not None:
-    reply = index.answer(raw)
-    question = mask_personal_data(clean(raw[:500])) or "(empty input)"
-    st.session_state.history.append((question, reply))
-    render(question, reply)
+    now = time.monotonic()
+    allowed, recent = rate_limit_allows(st.session_state.request_times, now)
+    if not allowed:
+        st.error("Rate limit reached. Please wait a minute before asking again.")
+    else:
+        st.session_state.request_times = recent + [now]
+        reply = index.answer(raw)
+        question = mask_personal_data(clean(raw[:500])) or "(empty input)"
+        st.session_state.history.append((question, reply))
+        render(question, reply)

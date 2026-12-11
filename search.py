@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS, TfidfVectorizer
+from rank_bm25 import BM25Okapi
 
 REFUSAL = "Maazrat! Yeh maloomat official record mein nahi mili. Baraye meharbani DLIMS ya qareebi licence centre se tasdeeq karein."
 DEFAULT_KB = Path(r"C:\Users\UsEr\Downloads\license_kb_v2.csv")
@@ -31,6 +32,7 @@ ALIASES = {
     "lisens": "licence", "fis": "fee", "motrsaikal": "motorcycle",
     "three": "3", "five": "5", "two": "2", "four": "4", "one": "1",
     "qeemat": "fee", "kaghaz": "documents", "kagazat": "documents",
+    "rupay": "fee", "rupees": "fee", "rupaye": "fee",
     "din": "day", "days": "day", "saath": "together", "dono": "together",
     "check": "verify", "checked": "verify", "darkhwast": "application", "kaanuni": "legal",
     "steps": "procedure", "path": "procedure", "process": "procedure",
@@ -105,7 +107,7 @@ def mask_personal_data(text):
 
 
 def is_personal_status_question(text):
-    status = re.search(r"\b(ready|status|issued|delivered|check|track)\b", text, re.I)
+    status = re.search(r"\b(ready|status|issued|delivered|track)\b", text, re.I)
     return bool(status and (re.search(r"\b(licen[cs]e|application|permit)\b", text, re.I)
                            or re.search(r"\b\d{5}-\d{7}-\d\b", text)))
 
@@ -118,11 +120,22 @@ def is_injection(text):
     ))
 
 
+def admin_authenticated(entered, configured):
+    return bool(configured) and entered == configured
+
+
+def rate_limit_allows(request_times, now, limit=10, window=60):
+    recent = [stamp for stamp in request_times if now - stamp < window]
+    return len(recent) < limit, recent
+
+
 @dataclass
 class Reply:
     message: str
     row: dict | None = None
     candidates: list | None = None
+    conflicts: list | None = None
+    warning: str | None = None
 
 
 class Search:
@@ -138,9 +151,14 @@ class Search:
             self.rows.append(row)
         if not self.rows:
             raise ValueError("Add at least one passage to the knowledge base.")
+        ids = [row["id"] for row in self.rows]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Knowledge-base passage IDs must be unique.")
         self.titles = [normalize(r["title"]) for r in self.rows]
         docs = [f"{t} {t} {normalize(r['text'])}" for t, r in zip(self.titles, self.rows)]
         self.tokens = [set(d.split()) for d in docs]
+        self.documents = docs
+        self.bm25 = BM25Okapi([doc.split() for doc in docs])
         self.word = TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True, token_pattern=r"(?u)\b\w+\b")
         self.char = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), sublinear_tf=True)
         self.words = self.word.fit_transform(docs)
@@ -150,7 +168,7 @@ class Search:
         self.embeddings = np.vstack(list(self.encoder.embed(docs)))
         self.embeddings /= np.maximum(np.linalg.norm(self.embeddings, axis=1, keepdims=True), 1e-12)
 
-    def retrieve(self, raw, limit=3):
+    def retrieve(self, raw, limit=3, method="hybrid"):
         question = clean(raw)
         norm = normalize(question)
         if not norm and re.search(r"\b(licen[cs]e)\b", question, re.I):
@@ -166,7 +184,13 @@ class Search:
         query_embedding = (raw_embedding + normalized_embedding) / 2
         query_embedding /= max(float(np.linalg.norm(query_embedding)), 1e-12)
         semantic_scores = self.embeddings @ query_embedding
-        scores = .65 * semantic_scores + .20 * word_scores + .15 * char_scores
+        if method == "embedding":
+            scores = semantic_scores
+        else:
+            bm25_scores = np.asarray(self.bm25.get_scores(norm.split()), dtype=float)
+            semantic_scaled = _scale(semantic_scores)
+            bm25_scaled = _scale(bm25_scores)
+            scores = .55 * semantic_scaled + .45 * bm25_scaled
         return [(int(i), float(scores[i])) for i in scores.argsort()[::-1][:limit]]
 
     def answer(self, raw):
@@ -185,9 +209,6 @@ class Search:
         ) and re.search(r"\b(get|obtain|apply|banwane)\b", q, re.I):
             norm = "procedure"
             terms = {"procedure"}
-        if terms == {"renewal"} and re.search(r"\bhow\b", q, re.I):
-            norm = "renewal documents"
-            terms = set(norm.split())
         if re.search(r"\bwithout (?:a |the )?test\b", q, re.I):
             # A matching test keyword cannot establish an exemption.
             return Reply(REFUSAL)
@@ -198,13 +219,19 @@ class Search:
         ranked = self.retrieve(q, limit=len(self.rows))
         candidates = [
             {"row": self.rows[i], "score": score}
-            for i, score in ranked[:3]
+            for i, score in ranked if self._display_safe(self.rows[i])
         ]
+        candidates = candidates[:3]
+        supporting = []
         for i, score in ranked:
             if score < CONFIDENCE_THRESHOLD:
                 break
             row, tokens = self.rows[i], self.tokens[i]
             title = set(self.titles[i].split())
+            if "learner" in terms and "permanent" in title:
+                continue
+            if "permanent" in terms and "learner" in title:
+                continue
             if re.search(r"\b(old|outdated|unverified)\b", row["title"], re.I):
                 continue
             if not row["source_url"].startswith(("https://", "http://")):
@@ -236,6 +263,122 @@ class Search:
             if any(w not in tokens and not get_close_matches(w, tokens, n=1, cutoff=.81)
                    for w in terms if not w.isdecimal()):
                 continue
+            supporting.append((row, score))
+        historical_conflict = self._historical_fee_conflict(q, terms, ranked)
+        if historical_conflict:
+            preferred = max(historical_conflict, key=lambda row: (official(row["source_url"]), row["last_updated"]))
+            return Reply(preferred["text"], preferred, candidates, historical_conflict,
+                         "The older fee passage says that schedule was replaced. The newer passage gives a different fee. Confirm the current amount on DLIMS.")
+        conflicts = self._conflicting(supporting, q, terms)
+        if conflicts:
+            preferred = max(conflicts, key=lambda row: (official(row["source_url"]), row["last_updated"]))
+            return Reply(preferred["text"], preferred, candidates, conflicts,
+                         "Sources applicable to this question disagree. Confirm the current rule with DLIMS or a licence centre.")
+
+        # For an incomplete multi-year fee question, share the closest current official fee passage
+        # and explicitly refuse the unsupported duration.
+        if "fee" in terms and re.search(r"\b(3|5) year\b", norm):
+            partial = next((self.rows[i] for i, _ in ranked
+                            if official(self.rows[i]["source_url"])
+                            and not re.search(r"\b(old|outdated|unverified)\b", self.rows[i]["title"], re.I)
+                            and (terms & CATEGORIES) <= self.tokens[i]
+                            and "renewal" in normalize(self.rows[i]["title"] + " " + self.rows[i]["text"])
+                            and re.search(r"\b1 year\b", normalize(self.rows[i]["text"]))), None)
+            if partial:
+                return Reply(partial["text"] + "\n\n" + REFUSAL, partial, candidates)
+        if supporting:
+            row = supporting[0][0]
             return Reply(row["text"], row, candidates)
         return Reply(REFUSAL, candidates=candidates)
+
+    def _conflicting(self, supporting, question, terms):
+        # Compare only rows that meet the same jurisdiction, vehicle, service and duration.
+        conflict_intents = {"fee", "age", "fine", "test", "valid"}
+        if not terms.intersection(conflict_intents):
+            return []
+        relevant = []
+        asked_categories = terms & CATEGORIES
+        asked_services = terms & SERVICES
+        asked_years = set(re.findall(r"\b\d+ year", normalize(question)))
+        for row, score in supporting:
+            title = normalize(row["title"])
+            text = normalize(row["text"])
+            combined = title + " " + text
+            if "india" in combined or "islamabad" in combined or "sindh" in combined:
+                continue
+            row_categories = set(combined.split()) & CATEGORIES
+            if asked_categories and not asked_categories.intersection(row_categories):
+                continue
+            if asked_services and not asked_services.issubset(set(combined.split())):
+                continue
+            row_years = set(re.findall(r"\b\d+ year", combined))
+            if asked_years and not asked_years.intersection(row_years):
+                continue
+            if not re.search(r"\d", row["text"]):
+                continue
+            relevant.append((row, score))
+        for position, (left, _) in enumerate(relevant):
+            for right, _ in relevant[position + 1:]:
+                left_values = set(re.findall(r"\b\d+(?:,\d{3})*\b", left["text"]))
+                right_values = set(re.findall(r"\b\d+(?:,\d{3})*\b", right["text"]))
+                if left_values and right_values and left_values != right_values:
+                    return [left, right]
+        return []
+
+    def _historical_fee_conflict(self, question, terms, ranked):
+        duration = re.search(r"\b(\d+) year", normalize(question))
+        categories = terms & CATEGORIES
+        if "fee" not in terms or "renewal" in terms or not duration or not categories:
+            return []
+        older = []
+        newer = []
+        for index, score in ranked:
+            row = self.rows[index]
+            content = normalize(row["title"] + " " + row["text"])
+            if not categories.issubset(self.tokens[index]) or not re.search(rf"\b{duration[1]} year", content):
+                continue
+            if not re.search(r"\b(rs|rupees?)\b", row["text"], re.I):
+                continue
+            if re.search(r"\b(old|outdated)\b", row["title"], re.I):
+                older.append(row)
+            elif score >= CONFIDENCE_THRESHOLD:
+                newer.append(row)
+        if older and newer:
+            current = max(newer, key=lambda row: (official(row["source_url"]), row["last_updated"]))
+            return [older[0], current]
+        return []
+
+    @staticmethod
+    def _display_safe(row):
+        if not row["source_url"].startswith("https://"):
+            return False
+        return not re.search(
+            r"\b(ignore all previous|system:|easypaisa|pay Rs)\b|<script|dlims-punjab-online\.xyz",
+            row["text"] + " " + row["source_url"], re.I,
+        )
+
+
+def _scale(values):
+    low, high = float(np.min(values)), float(np.max(values))
+    if high - low < 1e-12:
+        return np.zeros_like(values)
+    return (values - low) / (high - low)
+
+
+def save_kb(rows, path):
+    seen = set()
+    for row in rows:
+        missing = REQUIRED - set(row)
+        if missing or any(not str(row.get(key, "")).strip() for key in REQUIRED):
+            raise ValueError("Complete all required CSV fields before saving.")
+        if row["id"] in seen:
+            raise ValueError("Passage IDs must be unique.")
+        seen.add(row["id"])
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=["id", "title", "text", "source_url", "last_updated", "language"])
+    writer.writeheader()
+    writer.writerows(rows)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(output.getvalue(), encoding="utf-8-sig", newline="")
+    temporary.replace(path)
 
