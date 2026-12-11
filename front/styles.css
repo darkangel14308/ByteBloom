@@ -41,7 +41,7 @@ html, body { font-family: var(--body); }
 [data-testid="stChatMessage"] { background: var(--white); border: 1px solid var(--line); border-radius: 0.85rem; padding: 1rem; box-shadow: 0 4px 14px -13px #123e4666; }
 [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) { background: var(--soft-mint); }
 [data-testid="stChatMessageContent"] { min-width: 0; color: var(--ink); }
-[data-testid="stChatMessageContent"] p, [data-testid="stText"] { line-height: 1.65; overflow-wrap: anywhere; white-space: pre-wrap; }
+[data-testid="stChatMessageContent"] p, [data-testid="stChatMessageContent"] [data-testid="stText"] { color: var(--ink) !important; line-height: 1.65; overflow-wrap: anywhere; white-space: pre-wrap; }
 [class*="st-key-urdu_"] [data-testid="stText"] { direction: rtl; text-align: right; }
 [data-testid="stChatInput"] { background: var(--white); border-color: var(--line); border-radius: 0.8rem; }
 [data-testid="stChatInput"] textarea { font-size: 1rem; }

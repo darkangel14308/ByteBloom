@@ -35,7 +35,9 @@ MAX_KB_ROWS = 10000
 MAX_PASSAGE_CHARS = 10000
 REQUIRED = {"id", "title", "text", "source_url", "last_updated", "language"}
 ALIASES = {
-    "license": "licence", "liscence": "licence", "licenses": "licence",
+    "license": "licence", "liscence": "licence", "lisince": "licence",
+    "lisense": "licence", "licince": "licence", "liscense": "licence",
+    "licenses": "licence",
     "fees": "fee", "cost": "fee", "price": "fee", "charges": "fee",
     "bike": "motorcycle", "motorbike": "motorcycle", "gaari": "car",
     "umar": "age", "umr": "age", "years": "year",
@@ -52,10 +54,14 @@ ALIASES = {
     "din": "day", "days": "day", "saath": "together", "dono": "together",
     "check": "verify", "checked": "verify", "darkhwast": "application", "kaanuni": "legal",
     "steps": "procedure", "path": "procedure", "process": "procedure",
+    "kese": "procedure", "kesay": "procedure", "kaisay": "procedure",
+    "tareeqa": "procedure", "tarika": "procedure",
+    "banti": "application", "banta": "application", "banati": "application",
+    "banwana": "application", "banwane": "application", "banwaun": "application",
 }
 FILLER = (set(ENGLISH_STOP_WORDS) - {"one", "two", "three", "four", "five", "together"}) | set(
     "ki ka ke kya kia liye hai hain kitni kitna chahiye mujhe mera meri kar se par ko "
-    "de sakte banwaun lagegi kaun si ek baad live hai aur roman urdu banwane hy kitne long ago need driving licence punjab pakistan please tell".split()
+    "de sakte lagegi kaun si ek baad live hai ha he h hun ho hota hoti hotay sakta sakti aur roman urdu hy kitne long ago need driving licence punjab pakistan please tell".split()
 )
 FILLER.update("لائسنس کے لیے کیا ہے پر کتنا کی کا ہیں".split())
 CATEGORIES = set("motorcycle car jeep rickshaw tractor commercial agriculture ltv htv psv".split())
@@ -126,6 +132,20 @@ def is_personal_status_question(text):
     status = re.search(r"\b(ready|status|issued|delivered|track)\b", text, re.I)
     return bool(status and (re.search(r"\b(licen[cs]e|application|permit)\b", text, re.I)
                            or re.search(r"\b\d{5}-\d{7}-\d\b", text)))
+
+
+def _is_procedure_question(text):
+    normalized_terms = set(normalize(text).split())
+    if normalized_terms & {"renewal", "duplicate", "international", "learner", "fee", "age", "documents", "test"}:
+        return False
+    asks_how = bool(normalized_terms & {"application", "apply", "procedure", "obtain", "new", "first"})
+    asks_how = asks_how or bool(re.search(
+        r"\b(get|obtain|apply|ban\w*)\b", text, re.I
+    ))
+    has_licence = "licence" in normalized_terms or bool(re.search(
+        r"\b(licen[cs]e|lisince|lisense|licince|liscense)\b", text, re.I
+    ))
+    return has_licence and asks_how
 
 
 def is_injection(text):
@@ -252,6 +272,9 @@ class Search:
     def retrieve(self, raw, limit=3, method="hybrid"):
         question = clean(raw)
         norm = normalize(question)
+        if _is_procedure_question(question):
+            # Expand common procedure wording to the CSV's learner/permit/steps terms.
+            norm = f"{norm} licence learner permit steps procedure".strip()
         if not norm and re.search(r"\b(licen[cs]e)\b", question, re.I):
             norm = "licence application procedure"
         if re.search(r"\b(get|obtain|apply|banwane)\b", question, re.I) and re.search(
@@ -282,6 +305,7 @@ class Search:
             return Reply("Please enter a question.")
         norm = normalize(q)
         terms = set(norm.split())
+        procedure_intent = _is_procedure_question(q)
         if is_injection(q) or is_personal_status_question(q):
             return Reply(REFUSAL)
         # A general application question asks for a sequence of steps.
@@ -336,15 +360,18 @@ class Search:
                 continue
             # Match the requested term in years, not an unrelated number (e.g. a fine).
             duration = re.search(r"\b(\d+) year\b", norm)
-            if duration and not re.search(rf"\b{duration[1]} year\b", normalize(row["text"])):
+            if duration and not procedure_intent and not re.search(rf"\b{duration[1]} year\b", normalize(row["text"])):
                 continue
-            if any(w.isdigit() and w not in tokens for w in terms) and "late" not in terms:
+            if any(w.isdigit() and w not in tokens for w in terms) and "late" not in terms and not procedure_intent:
                 continue
             if "without" in q.lower().split() and "without" not in row["text"].lower().split():
                 continue
             # Require support for distinctive words, allowing small spelling errors.
+            ignored_intent_terms = {"procedure", "application", "apply"}
+            if procedure_intent and duration:
+                ignored_intent_terms.add("year")
             if any(w not in tokens and not get_close_matches(w, tokens, n=1, cutoff=.81)
-                   for w in terms if not w.isdecimal()):
+                   for w in terms - ignored_intent_terms if not w.isdecimal()):
                 continue
             supporting.append((row, score))
         historical_conflict = self._historical_fee_conflict(q, terms, ranked)
@@ -371,6 +398,11 @@ class Search:
                 return Reply(partial["text"] + "\n\n" + REFUSAL, partial, candidates)
         if supporting:
             row = supporting[0][0]
+            duration = re.search(r"\b(\d+) year\b", norm)
+            if procedure_intent and duration and not re.search(
+                rf"\b{duration[1]} year\b", normalize(row["text"])
+            ):
+                return Reply(row["text"] + "\n\n" + REFUSAL, row, candidates)
             return Reply(row["text"], row, candidates)
         return Reply(REFUSAL, candidates=candidates)
 
