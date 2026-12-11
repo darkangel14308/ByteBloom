@@ -1,19 +1,22 @@
 import csv
 import time
+from uuid import uuid4
 
 import streamlit as st
 
-from search import (Search, admin_authenticated, clean, kb_path, official,
-                    SharedRateLimiter, admin_login_allowed, mask_personal_data,
-                    rate_limit_allows, save_kb)
+from front import components as ui
+from search import (
+    REFUSAL, Reply, Search, SharedRateLimiter, admin_authenticated,
+    admin_login_allowed, clean, is_personal_status_question, kb_path,
+    mask_personal_data, official, rate_limit_allows, save_kb,
+)
 
-st.set_page_config(page_title="License Sahulat", page_icon="🪪", layout="centered")
-st.title("License Sahulat")
-st.write("Ask about a Punjab driving licence in English, Urdu or Roman Urdu.")
+st.set_page_config(page_title="License Sahulat", page_icon=str(ui.LOGO), layout="wide")
+ui.apply_styles()
 
 
 @st.cache_resource(max_entries=2)
-def load(data):
+def load_index(data):
     return Search(data)
 
 
@@ -25,46 +28,31 @@ def shared_limiter():
 path = kb_path()
 try:
     data = path.read_bytes()
-    index = load(data)
+    index = load_index(data)
 except (OSError, ValueError, csv.Error) as error:
     st.error(f"Check {path} or set LICENSE_KB_PATH to a valid organizer CSV. {error}")
     st.stop()
 
 if st.session_state.get("kb") != data:
     st.session_state.kb = data
-    st.session_state.history = []
+    st.session_state.chats = []
+    st.session_state.active_chat_id = None
     st.session_state.request_times = []
     st.session_state.admin_failures = []
 
 
-def render_source(row, label):
-    st.text(f"{label} · {row['id']} · {row['last_updated']}")
-    st.text(row["text"])
-    if official(row["source_url"]):
-        st.link_button(row["source_url"], row["source_url"], key=f"{label}-{row['id']}")
-    else:
-        st.text(row["source_url"])
+def new_chat():
+    chat = {"id": uuid4().hex, "title": "New chat", "messages": []}
+    st.session_state.chats.insert(0, chat)
+    st.session_state.active_chat_id = chat["id"]
+    st.session_state.pop("composer", None)
+    st.session_state.pop("pending_question", None)
 
 
-def render(question, reply):
-    with st.chat_message("user"):
-        st.text(mask_personal_data(question))
-    with st.chat_message("assistant"):
-        st.text(reply.message)
-        if reply.warning:
-            st.warning(reply.warning)
-        if reply.conflicts:
-            for source in reply.conflicts:
-                render_source(source, "Conflicting claim")
-        elif reply.row:
-            render_source(reply.row, "Supported passage")
-        if reply.candidates:
-            with st.expander("Top 3 retrieved sources"):
-                for candidate in reply.candidates:
-                    row = candidate["row"]
-                    label = "Supports answer" if reply.row and row["id"] == reply.row["id"] else "Related passage"
-                    st.write(f"{label} · similarity {candidate['score']:.3f}")
-                    render_source(row, label)
+def open_chat(chat_id):
+    st.session_state.active_chat_id = chat_id
+    st.session_state.pop("composer", None)
+    st.session_state.pop("pending_question", None)
 
 
 def admin_page():
@@ -79,23 +67,21 @@ def admin_page():
         return
     now = time.monotonic()
     limiter = shared_limiter()
-    login_allowed, recent_failures = admin_login_allowed(st.session_state.admin_failures, now)
-    login_allowed = login_allowed and limiter.allowed("admin-failures", now, limit=5, window=60)
-    if not login_allowed:
+    local_allowed, recent = admin_login_allowed(st.session_state.admin_failures, now)
+    if not local_allowed or not limiter.allowed("admin-failures", now, 5, 60):
         st.error("Too many failed attempts. Wait one minute before trying again.")
         return
     entered = st.text_input("Admin password", type="password")
     if not admin_authenticated(entered, password):
         if entered:
-            st.session_state.admin_failures = recent_failures + [now]
-            limiter.record("admin-failures", now, window=60)
+            st.session_state.admin_failures = recent + [now]
+            limiter.record("admin-failures", now, 60)
             st.error("Password is incorrect.")
         return
     st.session_state.admin_failures = []
-
     rows = index.rows
-    existing_ids = [row["id"] for row in rows]
-    selected = st.selectbox("Passage to edit, or add a new passage", ["New passage"] + existing_ids)
+    ids = [row["id"] for row in rows]
+    selected = st.selectbox("Passage to edit, or add a new passage", ["New passage"] + ids)
     initial = next((row for row in rows if row["id"] == selected), {})
     with st.form("kb_editor"):
         values = {
@@ -127,20 +113,61 @@ if st.query_params.get("admin") == "1":
     admin_page()
     st.stop()
 
-for question, reply in st.session_state.history:
-    render(question, reply)
+if st.session_state.active_chat_id is None:
+    new_chat()
 
-raw = st.chat_input("Ask a licence question")
+with st.sidebar:
+    ui.sidebar_brand()
+    st.button("New conversation", key="new_conversation", icon=":material/add:",
+        on_click=new_chat, type="primary", width="stretch")
+    language = st.selectbox("Reply language preference", ("English", "Roman Urdu", "اردو"), key="reply_language")
+    st.caption("Answers quote the knowledge base in its original language.")
+    st.markdown("#### Topics")
+    for number, (label, query) in enumerate(ui.TOPIC_QUESTIONS):
+        st.button(label, key=f"topic_{number}", on_click=ui.queue_question,
+            args=(query,), type="tertiary", width="stretch")
+    st.markdown("#### Recent conversations")
+    for chat_item in st.session_state.chats:
+        title = mask_personal_data(chat_item["title"])
+        label = title if len(title) < 32 else title[:29] + "..."
+        st.button(label, key=f"chat_{chat_item['id']}", on_click=open_chat,
+            args=(chat_item["id"],), width="stretch",
+                  type="primary" if chat_item["id"] == st.session_state.active_chat_id else "tertiary")
+
+st.title("License Sahulat")
+st.caption("Your Road. Your Right.")
+chat = next(item for item in st.session_state.chats if item["id"] == st.session_state.active_chat_id)
+if not chat["messages"]:
+    ui.welcome()
+else:
+    for turn_number, (question, reply) in enumerate(chat["messages"]):
+        ui.render_turn(question, reply, turn_number)
+
+placeholder = {
+    "English": "Ask about your driving licence...",
+    "Roman Urdu": "Driving licence ke bare mein poochain...",
+    "اردو": "ڈرائیونگ لائسنس کے بارے میں پوچھیں...",
+}[language]
+raw = st.chat_input(placeholder, key="composer", max_chars=500)
+if st.session_state.get("pending_question") is not None:
+    raw = st.session_state.pop("pending_question")
+
 if raw is not None:
+    question = clean(raw[:500])
     now = time.monotonic()
     allowed, recent = rate_limit_allows(st.session_state.request_times, now)
     limiter = shared_limiter()
-    allowed = allowed and limiter.try_acquire("all-chat", now, limit=120, window=60)
+    allowed = allowed and limiter.try_acquire("all-chat", now, 120, 60)
     if not allowed:
-        st.error("Rate limit reached. Please wait a minute before asking again.")
+        st.error("Rate limit reached. Please wait before asking again.")
+        st.stop()
+    st.session_state.request_times = recent + [now]
+    if is_personal_status_question(question):
+        reply = Reply(REFUSAL)
     else:
-        st.session_state.request_times = recent + [now]
         reply = index.answer(raw)
-        question = mask_personal_data(clean(raw[:500])) or "(empty input)"
-        st.session_state.history.append((question, reply))
-        render(question, reply)
+    safe_question = mask_personal_data(question) or "(empty input)"
+    chat["messages"].append((safe_question, reply))
+    if chat["title"] == "New chat":
+        chat["title"] = safe_question[:80]
+    st.rerun()

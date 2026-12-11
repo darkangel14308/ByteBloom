@@ -10,6 +10,8 @@ $env:LICENSE_KB_PATH = 'C:\Users\UsEr\Downloads\license_kb_v2.csv'
 .\.venv\Scripts\python -m streamlit run app.py
 ```
 
+The Streamlit presentation layer and its assets live in `front/`. It provides the responsive chat layout, topic shortcuts, conversation list and citations while retrieval, safety checks, admin editing and evaluation remain in the project root.
+
 The first run downloads the pinned `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` ONNX snapshot. The repository revision and SHA-256 hashes for the model and tokenizer files are fixed in `search.py`, checked before the model is loaded, and cached under the system temporary directory. It creates passage embeddings for search only. The app does not generate answers with a language model. It returns KB passages and their citations.
 
 ## Search and abstention
